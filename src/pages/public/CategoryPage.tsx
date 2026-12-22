@@ -5,7 +5,7 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { Spinner } from '@/components/ui/Spinner'
 import { fetchCategoryBySlug } from '@/features/categories/categoriesService'
 import { fetchPublishedPosts } from '@/features/posts/postsService'
-import { formatDate, getPostPreviewText } from '@/lib/utils'
+import { formatDate, getPostPreviewText, truncate } from '@/lib/utils'
 import type { Category, PostWithRelations } from '@/types/database'
 import styles from '../public/HomePage.module.css'
 
@@ -41,7 +41,11 @@ export function CategoryPage() {
       ) : (
         <div className={styles.grid}>
           {posts.map((post) => {
-            const previewText = getPostPreviewText(post.content)
+            const previewText = post.excerpt
+              ? truncate(post.excerpt, 140)
+              : post.content
+                ? getPostPreviewText(post.content)
+                : ''
 
             return (
             <Card key={post.id} className={styles.postCard}>

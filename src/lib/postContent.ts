@@ -140,3 +140,49 @@ export function estimateReadingTimeMinutes(
   const words = text.split(/\s+/).filter(Boolean).length
   return Math.max(1, Math.round(words / 200))
 }
+
+export interface PostCardInfo {
+  imageUrl: string | null
+  readingTime: number
+  signals: PostContentSignals
+}
+
+interface PostCardSource {
+  title: string
+  slug: string
+  excerpt?: string | null
+  featured_image_url?: string | null
+  content?: Record<string, unknown> | null
+  card_image_url?: string | null
+  reading_minutes?: number | null
+  has_video?: boolean | null
+  has_tutorial?: boolean | null
+}
+
+const EMPTY_DOC: Record<string, unknown> = { type: 'doc', content: [] }
+
+/**
+ * Card data for a post. Uses the columns the database derives
+ * (card_image_url, reading_minutes, has_video, has_tutorial) so lists can be
+ * loaded without the heavy `content` JSON; falls back to parsing `content`
+ * when a post was loaded in full and the derived columns are missing.
+ */
+export function getPostCardInfo(post: PostCardSource): PostCardInfo {
+  const hasDerived =
+    post.reading_minutes != null && post.has_video != null && post.has_tutorial != null
+
+  if (hasDerived) {
+    return {
+      imageUrl: post.featured_image_url || post.card_image_url || null,
+      readingTime: Math.max(1, post.reading_minutes ?? 1),
+      signals: { hasVideo: Boolean(post.has_video), hasTutorial: Boolean(post.has_tutorial) },
+    }
+  }
+
+  const content = post.content ?? EMPTY_DOC
+  return {
+    imageUrl: findPostImageUrl(content, post.featured_image_url),
+    readingTime: estimateReadingTimeMinutes(content, post.excerpt),
+    signals: getPostContentSignals(content, post.title, post.slug, post.excerpt),
+  }
+}

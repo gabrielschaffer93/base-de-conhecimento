@@ -72,18 +72,46 @@ Post `content` column stores **TipTap JSON** (ProseMirror document). Example:
 }
 ```
 
+## Derived columns (egress)
+
+`posts` also stores four columns derived from `content` by the trigger
+`posts_derived_fields`, so lists and cards never download the post body:
+
+| Column | Meaning |
+|--------|---------|
+| `card_image_url` | `featured_image_url`, or the first image in the content |
+| `reading_minutes` | Words in the content / 200, minimum 1 |
+| `has_video` | Video embed/link, or "video" in title/slug/excerpt |
+| `has_tutorial` | "Passo 1" in the content, or "passo a passo" in the title/excerpt |
+
+The trigger also fills `excerpt` when it is empty. After a bulk restore, run
+`SELECT public.refresh_post_derived_fields();`.
+
+## Aggregate RPCs
+
+| Function | Who | Returns |
+|----------|-----|---------|
+| `get_public_taxonomy_counts()` | anon | Published posts per category and tag |
+| `get_admin_dashboard_stats(p_months)` | viewer+ | Dashboard counters and posts per month |
+| `get_dashboard_analytics()` | viewer+ | Every analytics block of the dashboard |
+
 ## Indexes
 
 | Table | Index | Purpose |
 |-------|-------|---------|
-| posts | status, slug, published_at | Listing and lookup |
+| posts | (status, published_at), (status, created_at), updated_at | Public and admin listings |
+| posts | partial on has_video / has_tutorial | Search filters "Vídeos" / "Tutoriais" |
 | posts | GIN full-text (portuguese) | Search on title + excerpt |
-| categories | slug | Public category pages |
-| media_assets | type, uploaded_by | Media library filters |
+| post_tags | tag_id | Tag pages and counts |
+| post_view_events | (post_id, visitor_key, viewed_at) | View dedupe and counts |
+| search_events | (visitor_key, searched_at) | Search dedupe |
+| media_assets | type, uploaded_by, created_at, content_hash | Media library |
 
 ## RLS summary
 
 - **Published posts**: readable by `anon`
+- **`anon` never writes to tables directly**: feedback and analytics go through
+  `SECURITY DEFINER` RPCs; the admin requires login
 - **Draft/archived posts**: readable by authenticated roles only
 - **Write operations**: `super_admin` and `editor` only
 - **User management**: `super_admin` only
@@ -91,15 +119,14 @@ Post `content` column stores **TipTap JSON** (ProseMirror document). Example:
 
 ## Migrations
 
-Location: `supabase/migrations/`
+Location: `supabase/migrations/` (incremental history; apply in the SQL Editor
+or with `supabase db push`).
 
-Apply via Supabase CLI:
-
-```bash
-supabase db push
-```
-
-Or paste SQL into Supabase Dashboard → SQL Editor.
+- **Current project:** `20261222000000_egress_optimizations.sql` brings the
+  existing database up to the schema the app expects (derived columns, aggregate
+  RPCs, RLS and indexes). Run it before deploying the front-end.
+- **New project (if ever needed):** `supabase/new-project/01_schema.sql` creates
+  the whole schema in one file; the steps are in `supabase/new-project/README.md`.
 
 ## First admin user
 

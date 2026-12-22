@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { POST_PLACEHOLDER_IMAGE_PATH } from '@/config/publicSite'
-import { findPostImageUrl, estimateReadingTimeMinutes, getPostContentSignals, getSearchResultBadgeLabel } from '@/lib/postContent'
+import { getPostCardInfo, getSearchResultBadgeLabel } from '@/lib/postContent'
 import { formatCardDate, getPostPreviewText } from '@/lib/utils'
 import type { PostWithRelations } from '@/types/database'
 import styles from './SearchResultCard.module.css'
@@ -14,11 +14,9 @@ function getAuthorLabel(post: PostWithRelations): string {
 }
 
 export function SearchResultCard({ post }: SearchResultCardProps) {
-  const imageUrl = findPostImageUrl(post.content, post.featured_image_url)
-  const previewText = post.excerpt ?? getPostPreviewText(post.content, 200)
-  const readingTime = estimateReadingTimeMinutes(post.content, post.excerpt)
+  const { imageUrl, readingTime, signals: contentSignals } = getPostCardInfo(post)
+  const previewText = post.excerpt ?? (post.content ? getPostPreviewText(post.content, 200) : '')
   const publishedLabel = formatCardDate(post.published_at ?? post.created_at)
-  const contentSignals = getPostContentSignals(post.content, post.title, post.slug, post.excerpt)
   const contentLabel = getSearchResultBadgeLabel(contentSignals, post.category?.name)
   const badgeClass =
     contentSignals.hasVideo
@@ -32,7 +30,7 @@ export function SearchResultCard({ post }: SearchResultCardProps) {
       <Link to={`/artigos/${post.slug}`} className={styles.mediaLink}>
         <div className={styles.media}>
           {imageUrl ? (
-            <img src={imageUrl} alt="" className={styles.image} />
+            <img src={imageUrl} alt="" className={styles.image} loading="lazy" decoding="async" />
           ) : (
             <div className={styles.imageFallback} aria-hidden="true">
               <img src={POST_PLACEHOLDER_IMAGE_PATH} alt="" className={styles.placeholderIcon} />

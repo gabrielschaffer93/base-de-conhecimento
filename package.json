@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "import:wordpress:pilot": "tsx scripts/import-wordpress-pilot.ts",
-    "import:wordpress:full": "tsx scripts/import-wordpress-full.ts"
+    "import:wordpress:full": "tsx scripts/import-wordpress-full.ts",
+    "migrate:storage": "tsx scripts/migrate-storage.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",

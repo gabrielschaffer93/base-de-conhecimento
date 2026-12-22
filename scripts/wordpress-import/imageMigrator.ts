@@ -55,7 +55,7 @@ async function uploadImage(
 
   const { error } = await supabase.storage.from(MEDIA_IMAGES_BUCKET).upload(storagePath, buffer, {
     contentType: mimeType,
-    cacheControl: '3600',
+    cacheControl: '31536000',
     upsert: false,
   })
 
