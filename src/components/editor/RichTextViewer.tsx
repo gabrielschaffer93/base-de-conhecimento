@@ -16,7 +16,15 @@ export function RichTextViewer({ content }: RichTextViewerProps) {
   const normalizedContent = useMemo(() => transformVideoLinksInContent(content), [content])
 
   const editor = useEditor({
-    extensions: [StarterKit, Link, Image, VideoEmbedExtension, CalloutExtension, AccordionExtension],
+    extensions: [
+      StarterKit,
+      Link,
+      // Lazy-load article images: only images that scroll into view are downloaded.
+      Image.configure({ HTMLAttributes: { loading: 'lazy', decoding: 'async' } }),
+      VideoEmbedExtension,
+      CalloutExtension,
+      AccordionExtension,
+    ],
     content: normalizedContent,
     editable: false,
     editorProps: {

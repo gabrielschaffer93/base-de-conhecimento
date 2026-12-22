@@ -69,6 +69,14 @@ export interface Post {
   published_at: string | null
   created_at: string
   updated_at: string
+  /** Derived by the database trigger posts_derived_fields (featured or first image). */
+  card_image_url?: string | null
+  /** Derived by the database: estimated reading time in minutes (min. 1). */
+  reading_minutes?: number | null
+  /** Derived by the database: post embeds or is about a video. */
+  has_video?: boolean | null
+  /** Derived by the database: post is a step-by-step tutorial. */
+  has_tutorial?: boolean | null
 }
 
 export interface PostWithRelations extends Post {

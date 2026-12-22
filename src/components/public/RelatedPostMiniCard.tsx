@@ -1,11 +1,6 @@
 import { Link } from 'react-router-dom'
 import { POST_PLACEHOLDER_IMAGE_PATH } from '@/config/publicSite'
-import {
-  estimateReadingTimeMinutes,
-  findPostImageUrl,
-  getPostContentSignals,
-  getSearchResultBadgeLabel,
-} from '@/lib/postContent'
+import { getPostCardInfo, getSearchResultBadgeLabel } from '@/lib/postContent'
 import { formatCardDate } from '@/lib/utils'
 import type { PostWithRelations } from '@/types/database'
 import styles from './RelatedPostMiniCard.module.css'
@@ -15,10 +10,8 @@ interface RelatedPostMiniCardProps {
 }
 
 export function RelatedPostMiniCard({ post }: RelatedPostMiniCardProps) {
-  const imageUrl = findPostImageUrl(post.content, post.featured_image_url)
-  const readingTime = estimateReadingTimeMinutes(post.content, post.excerpt)
+  const { imageUrl, readingTime, signals: contentSignals } = getPostCardInfo(post)
   const publishedLabel = formatCardDate(post.published_at ?? post.created_at)
-  const contentSignals = getPostContentSignals(post.content, post.title, post.slug, post.excerpt)
   const contentLabel = getSearchResultBadgeLabel(contentSignals, post.category?.name)
   const badgeClass = contentSignals.hasVideo
     ? styles.mediaBadgeVideo
@@ -31,7 +24,7 @@ export function RelatedPostMiniCard({ post }: RelatedPostMiniCardProps) {
       <Link to={`/artigos/${post.slug}`} className={styles.mediaLink}>
         <div className={styles.media}>
           {imageUrl ? (
-            <img src={imageUrl} alt="" className={styles.image} />
+            <img src={imageUrl} alt="" className={styles.image} loading="lazy" decoding="async" />
           ) : (
             <div className={styles.imageFallback} aria-hidden="true">
               <img src={POST_PLACEHOLDER_IMAGE_PATH} alt="" className={styles.placeholderIcon} />

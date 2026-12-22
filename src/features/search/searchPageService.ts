@@ -1,5 +1,6 @@
 import { fetchCategories } from '@/features/categories/categoriesService'
-import { supabase } from '@/lib/supabase/client'
+import { cachedQuery } from '@/lib/queryCache'
+import { fetchTaxonomyCounts } from '@/features/taxonomy/taxonomyCountsService'
 import type { Category, Tag } from '@/types/database'
 
 const FILTER_CATEGORY_LIMIT = 8
@@ -28,40 +29,13 @@ function rankCategoriesByPostCount(
     })
 }
 
-export async function fetchSearchPageSidebarData(): Promise<SearchPageSidebarData> {
-  const [categories, postsResult] = await Promise.all([
-    fetchCategories(),
-    supabase
-      .from('posts')
-      .select('category_id, post_tags(tag_id, tags(id, name, slug))')
-      .eq('status', 'published'),
-  ])
+export function fetchSearchPageSidebarData(): Promise<SearchPageSidebarData> {
+  return cachedQuery('search:sidebar', loadSearchPageSidebarData)
+}
 
-  if (postsResult.error) throw postsResult.error
-
-  const postCountByCategory = new Map<string, number>()
-  const tagCount = new Map<string, Tag & { count: number }>()
-
-  for (const post of postsResult.data ?? []) {
-    if (post.category_id) {
-      postCountByCategory.set(
-        post.category_id,
-        (postCountByCategory.get(post.category_id) ?? 0) + 1,
-      )
-    }
-
-    const postTags = (post.post_tags as unknown as { tags: Tag | null }[]) ?? []
-    for (const row of postTags) {
-      const tag = row.tags
-      if (!tag) continue
-      const existing = tagCount.get(tag.id)
-      if (existing) {
-        existing.count += 1
-      } else {
-        tagCount.set(tag.id, { ...tag, count: 1 })
-      }
-    }
-  }
+async function loadSearchPageSidebarData(): Promise<SearchPageSidebarData> {
+  const [categories, counts] = await Promise.all([fetchCategories(), fetchTaxonomyCounts()])
+  const { postCountByCategory } = counts
 
   const rankedCategories = rankCategoriesByPostCount(categories, postCountByCategory)
   const filterCategories = rankedCategories
@@ -73,9 +47,9 @@ export async function fetchSearchPageSidebarData(): Promise<SearchPageSidebarDat
     query: category.name,
   }))
 
-  const popularTags = [...tagCount.values()]
+  const popularTags = [...counts.tags]
     .sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count
+      if (b.postCount !== a.postCount) return b.postCount - a.postCount
       return a.name.localeCompare(b.name, 'pt-BR')
     })
     .slice(0, POPULAR_TAG_LIMIT)

@@ -1,7 +1,8 @@
 import { supabase } from '@/lib/supabase/client'
 import { buildExcerptFromContent } from '@/lib/utils'
 import { fetchCategoryBySlug } from '@/features/categories/categoriesService'
-import { getPostContentSignals, type SearchContentType } from '@/lib/postContent'
+import { type SearchContentType } from '@/lib/postContent'
+import { cachedQuery, invalidateQueryCache } from '@/lib/queryCache'
 import {
   buildPostPayload,
   getAutoSaveStatus,
@@ -89,7 +90,36 @@ const POST_SELECT = `
   category:categories(id, name, slug, description, parent_id, sort_order, created_at)
 `
 
-export async function fetchPublishedPosts(options?: {
+// Every column except `content` (the heavy rich-text JSON), plus the card
+// fields the database derives from it. Use it for every list: cards and admin
+// tables never render the post body, and `content` is most of each row.
+const POST_LIST_SELECT = `
+  id, title, slug, excerpt, status, category_id, author_id, featured_image_url,
+  meta_title, meta_description, published_at, created_at, updated_at,
+  card_image_url, reading_minutes, has_video, has_tutorial,
+  author:profiles!posts_author_id_fkey(id, email, full_name, avatar_url, role, is_active, created_at, updated_at),
+  category:categories(id, name, slug, description, parent_id, sort_order, created_at)
+`
+
+const TAGS_RELATION = 'post_tags(tag_id, tags(id, name, slug))'
+
+// Returned after a write: everything except `content`, which the caller just
+// sent (autosave runs often; echoing the whole body back doubled its traffic).
+const POST_WRITE_RETURN =
+  'id, title, slug, excerpt, status, category_id, author_id, featured_image_url, meta_title, meta_description, published_at, created_at, updated_at, card_image_url, reading_minutes, has_video, has_tutorial'
+
+export function fetchPublishedPosts(options?: {
+  search?: string
+  categoryId?: string
+  limit?: number
+  offset?: number
+}): Promise<PostWithRelations[]> {
+  return cachedQuery(`posts:published:${JSON.stringify(options ?? {})}`, () =>
+    loadPublishedPosts(options),
+  )
+}
+
+async function loadPublishedPosts(options?: {
   search?: string
   categoryId?: string
   limit?: number
@@ -97,7 +127,7 @@ export async function fetchPublishedPosts(options?: {
 }): Promise<PostWithRelations[]> {
   let query = supabase
     .from('posts')
-    .select(`${POST_SELECT}, post_tags(tag_id, tags(id, name, slug))`)
+    .select(`${POST_LIST_SELECT}, ${TAGS_RELATION}`)
     .eq('status', 'published')
     .order('published_at', { ascending: false })
 
@@ -117,10 +147,16 @@ export async function fetchPublishedPosts(options?: {
   const { data, error } = await query
   if (error) throw error
 
-  return (data ?? []).map(mapPostWithTags)
+  return (data ?? []).map(mapListPost)
 }
 
-export async function searchPublishedPosts(
+export function searchPublishedPosts(
+  options: SearchPostsOptions = {},
+): Promise<SearchPostsResult> {
+  return cachedQuery(`posts:search:${JSON.stringify(options)}`, () => loadSearchResults(options))
+}
+
+async function loadSearchResults(
   options: SearchPostsOptions = {},
 ): Promise<SearchPostsResult> {
   const page = Math.max(1, options.page ?? 1)
@@ -143,7 +179,7 @@ export async function searchPublishedPosts(
 
   let query = supabase
     .from('posts')
-    .select(`${POST_SELECT}, ${tagRelation}`, { count: 'exact' })
+    .select(`${POST_LIST_SELECT}, ${tagRelation}`, { count: 'exact' })
     .eq('status', 'published')
 
   if (categoryId) query = query.eq('category_id', categoryId)
@@ -154,43 +190,19 @@ export async function searchPublishedPosts(
     query = query.or(`title.ilike.%${searchTerm}%,excerpt.ilike.%${searchTerm}%`)
   }
 
-  const sortColumn = options.sort === 'recent' ? 'published_at' : 'published_at'
-  query = query.order(sortColumn, { ascending: false, nullsFirst: false })
+  // "Vídeos" / "Tutoriais" are filtered by the database (derived columns), so
+  // only the requested page is downloaded.
+  if (options.contentType === 'videos') query = query.eq('has_video', true)
+  if (options.contentType === 'tutorials') query = query.eq('has_tutorial', true)
 
-  if (options.contentType === 'videos' || options.contentType === 'tutorials') {
-    const { data, error } = await query.limit(1000)
-    if (error) throw error
-
-    const filtered = (data ?? [])
-      .map(mapPostWithTags)
-      .filter((post) => {
-        const signals = getPostContentSignals(
-          post.content,
-          post.title,
-          post.slug,
-          post.excerpt,
-        )
-        return options.contentType === 'videos' ? signals.hasVideo : signals.hasTutorial
-      })
-
-    const total = filtered.length
-    const posts = filtered.slice(from, to + 1)
-
-    return {
-      posts,
-      total,
-      page,
-      pageSize,
-      totalPages: total === 0 ? 0 : Math.ceil(total / pageSize),
-    }
-  }
+  query = query.order('published_at', { ascending: false, nullsFirst: false })
 
   const { data, error, count } = await query.range(from, to)
   if (error) throw error
 
   const total = count ?? 0
   return {
-    posts: (data ?? []).map(mapPostWithTags),
+    posts: (data ?? []).map(mapListPost),
     total,
     page,
     pageSize,
@@ -198,10 +210,14 @@ export async function searchPublishedPosts(
   }
 }
 
-export async function fetchLatestPublishedPost(): Promise<PostWithRelations | null> {
+export function fetchLatestPublishedPost(): Promise<PostWithRelations | null> {
+  return cachedQuery('posts:latest', loadLatestPublishedPost)
+}
+
+async function loadLatestPublishedPost(): Promise<PostWithRelations | null> {
   const { data, error } = await supabase
     .from('posts')
-    .select(`${POST_SELECT}, post_tags(tag_id, tags(id, name, slug))`)
+    .select(`${POST_LIST_SELECT}, ${TAGS_RELATION}`)
     .eq('status', 'published')
     .order('created_at', { ascending: false })
     .limit(1)
@@ -209,10 +225,15 @@ export async function fetchLatestPublishedPost(): Promise<PostWithRelations | nu
 
   if (error) throw error
   if (!data) return null
-  return mapPostWithTags(data)
+  return mapListPost(data)
 }
 
-export async function fetchPostBySlug(slug: string, includeDrafts = false): Promise<PostWithRelations | null> {
+export function fetchPostBySlug(slug: string, includeDrafts = false): Promise<PostWithRelations | null> {
+  if (includeDrafts) return loadPostBySlug(slug, true)
+  return cachedQuery(`posts:slug:${slug}`, () => loadPostBySlug(slug, false))
+}
+
+async function loadPostBySlug(slug: string, includeDrafts: boolean): Promise<PostWithRelations | null> {
   let query = supabase
     .from('posts')
     .select(`${POST_SELECT}, post_tags(tag_id, tags(id, name, slug))`)
@@ -227,11 +248,22 @@ export async function fetchPostBySlug(slug: string, includeDrafts = false): Prom
   return mapPostWithTags(data)
 }
 
-export async function fetchRelatedPosts(
+export function fetchRelatedPosts(
   postId: string,
   categoryId: string | null | undefined,
   tagIds: string[],
   limit = 5,
+): Promise<RelatedPostsData> {
+  return cachedQuery(`posts:related:${postId}:${limit}`, () =>
+    loadRelatedPosts(postId, categoryId, tagIds, limit),
+  )
+}
+
+async function loadRelatedPosts(
+  postId: string,
+  categoryId: string | null | undefined,
+  tagIds: string[],
+  limit: number,
 ): Promise<RelatedPostsData> {
   const categoryPostsPromise = categoryId
     ? fetchPublishedPosts({ categoryId, limit: limit + 1 }).then((posts) =>
@@ -243,7 +275,7 @@ export async function fetchRelatedPosts(
     tagIds.length > 0
       ? supabase
           .from('posts')
-          .select(`${POST_SELECT}, post_tags!inner(tag_id)`)
+          .select(`${POST_LIST_SELECT}, post_tags!inner(tag_id)`)
           .eq('status', 'published')
           .neq('id', postId)
           .in('post_tags.tag_id', tagIds)
@@ -254,7 +286,7 @@ export async function fetchRelatedPosts(
 
             const seen = new Set<string>()
             return (data ?? [])
-              .map(mapPostWithTags)
+              .map(mapListPost)
               .filter((post) => {
                 if (seen.has(post.id)) return false
                 seen.add(post.id)
@@ -276,20 +308,22 @@ export async function fetchRelatedPosts(
 export async function fetchAdminPosts(filters?: {
   status?: PostStatus
   search?: string
+  limit?: number
 }): Promise<PostWithRelations[]> {
   let query = supabase
     .from('posts')
-    .select(`${POST_SELECT}, post_tags(tag_id, tags(id, name, slug))`)
+    .select(`${POST_LIST_SELECT}, ${TAGS_RELATION}`)
     .order('updated_at', { ascending: false })
 
   if (filters?.status) query = query.eq('status', filters.status)
+  if (filters?.limit) query = query.limit(filters.limit)
   if (filters?.search) {
     query = query.or(`title.ilike.%${filters.search}%,slug.ilike.%${filters.search}%`)
   }
 
   const { data, error } = await query
   if (error) throw error
-  return (data ?? []).map(mapPostWithTags)
+  return (data ?? []).map(mapListPost)
 }
 
 export async function fetchPostById(id: string): Promise<PostWithRelations | null> {
@@ -321,19 +355,21 @@ export async function createPost(form: PostFormData, authorId: string): Promise<
       meta_description: form.meta_description || null,
       published_at: publishedAt,
     })
-    .select()
+    .select(POST_WRITE_RETURN)
     .single()
 
   if (error) throw error
+  const created: Post = { ...data, content: form.content }
 
   try {
-    await syncPostTags(data.id, form.tag_ids)
+    await syncPostTags(created.id, form.tag_ids)
   } catch (tagError) {
-    await supabase.from('posts').delete().eq('id', data.id)
+    await supabase.from('posts').delete().eq('id', created.id)
     throw tagError
   }
 
-  return data
+  invalidateQueryCache()
+  return created
 }
 
 export async function updatePost(id: string, form: PostFormData): Promise<Post> {
@@ -360,13 +396,14 @@ export async function updatePost(id: string, form: PostFormData): Promise<Post> 
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
-    .select()
+    .select(POST_WRITE_RETURN)
     .single()
 
   if (error) throw error
 
   await syncPostTags(id, form.tag_ids)
-  return data
+  invalidateQueryCache()
+  return { ...data, content: form.content }
 }
 
 export async function autoSavePostDraft(
@@ -395,7 +432,7 @@ export async function autoSavePostDraft(
   return createPost(payload, authorId)
 }
 
-export async function updatePostStatus(id: string, status: PostStatus): Promise<Post> {
+export async function updatePostStatus(id: string, status: PostStatus): Promise<void> {
   const { data: existing } = await supabase.from('posts').select('published_at').eq('id', id).single()
 
   let publishedAt = existing?.published_at ?? null
@@ -403,7 +440,7 @@ export async function updatePostStatus(id: string, status: PostStatus): Promise<
     publishedAt = new Date().toISOString()
   }
 
-  const { data, error } = await supabase
+  const { error } = await supabase
     .from('posts')
     .update({
       status,
@@ -411,16 +448,15 @@ export async function updatePostStatus(id: string, status: PostStatus): Promise<
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
-    .select()
-    .single()
 
   if (error) throw error
-  return data
+  invalidateQueryCache()
 }
 
 export async function deletePost(id: string): Promise<void> {
   const { error } = await supabase.from('posts').delete().eq('id', id)
   if (error) throw error
+  invalidateQueryCache()
 }
 
 function formatMonthChartLabel(monthKey: string): string {
@@ -433,56 +469,55 @@ function formatMonthChartLabel(monthKey: string): string {
   return `${monthLabel}/${yearLabel}`
 }
 
-function buildPostsPerMonthSeries(
-  dateValues: string[],
-  months = 12,
-): PostsPerMonthPoint[] {
+function buildPostsPerMonthSeries(months = 12): PostsPerMonthPoint[] {
   const now = new Date()
-  const buckets = new Map<string, number>()
+  const points: PostsPerMonthPoint[] = []
 
   for (let index = months - 1; index >= 0; index -= 1) {
     const date = new Date(now.getFullYear(), now.getMonth() - index, 1)
     const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-    buckets.set(monthKey, 0)
+    points.push({ monthKey, label: formatMonthChartLabel(monthKey), count: 0 })
   }
 
-  for (const dateValue of dateValues) {
-    const date = new Date(dateValue)
-    const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-    if (!buckets.has(monthKey)) continue
-    buckets.set(monthKey, (buckets.get(monthKey) ?? 0) + 1)
-  }
+  return points
+}
 
-  return [...buckets.entries()].map(([monthKey, count]) => ({
-    monthKey,
-    label: formatMonthChartLabel(monthKey),
-    count,
-  }))
+interface AdminDashboardStatsRow extends DashboardStats {
+  postsPerMonth: { monthKey: string; count: number }[]
+}
+
+// One RPC returns the counters and the monthly series (a few hundred bytes)
+// instead of one row per post and per user.
+function fetchAdminDashboardStats(months: number): Promise<AdminDashboardStatsRow> {
+  return cachedQuery(
+    `admin:dashboard-stats:${months}`,
+    async () => {
+      const { data, error } = await supabase.rpc('get_admin_dashboard_stats', { p_months: months })
+      if (error) throw error
+      return data as AdminDashboardStatsRow
+    },
+    30 * 1000,
+  )
 }
 
 export async function fetchPostsPerMonth(months = 12): Promise<PostsPerMonthPoint[]> {
-  const { data, error } = await supabase.from('posts').select('created_at, published_at')
-  if (error) throw error
-
-  const dateValues = (data ?? []).map((post) => post.published_at ?? post.created_at)
-  return buildPostsPerMonthSeries(dateValues, months)
+  const stats = await fetchAdminDashboardStats(months)
+  const countByMonth = new Map(stats.postsPerMonth.map((point) => [point.monthKey, point.count]))
+  return buildPostsPerMonthSeries(months).map((point) => ({
+    ...point,
+    count: countByMonth.get(point.monthKey) ?? 0,
+  }))
 }
 
 export async function fetchDashboardStats(): Promise<DashboardStats> {
-  const [postsResult, usersResult] = await Promise.all([
-    supabase.from('posts').select('status'),
-    supabase.from('profiles').select('is_active'),
-  ])
-
-  const posts = postsResult.data ?? []
-  const users = usersResult.data ?? []
+  const stats = await fetchAdminDashboardStats(12)
   return {
-    totalPosts: posts.length,
-    draftPosts: posts.filter((p) => p.status === 'draft').length,
-    publishedPosts: posts.filter((p) => p.status === 'published').length,
-    archivedPosts: posts.filter((p) => p.status === 'archived').length,
-    activeUsers: users.filter((u) => u.is_active).length,
-    totalUsers: users.length,
+    totalPosts: stats.totalPosts,
+    draftPosts: stats.draftPosts,
+    publishedPosts: stats.publishedPosts,
+    archivedPosts: stats.archivedPosts,
+    activeUsers: stats.activeUsers,
+    totalUsers: stats.totalUsers,
   }
 }
 
@@ -494,6 +529,13 @@ async function syncPostTags(postId: string, tagIds: string[]): Promise<void> {
     tagIds.map((tag_id) => ({ post_id: postId, tag_id })),
   )
   if (error) throw error
+}
+
+const EMPTY_CONTENT: Record<string, unknown> = { type: 'doc', content: [] }
+
+/** List rows come without `content`; give them an empty doc so helpers never crash. */
+function mapListPost(raw: Record<string, unknown>): PostWithRelations {
+  return mapPostWithTags({ content: EMPTY_CONTENT, ...raw })
 }
 
 function mapPostWithTags(raw: Record<string, unknown>): PostWithRelations {

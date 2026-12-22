@@ -1,8 +1,13 @@
 import { supabase } from '@/lib/supabase/client'
 import type { Category } from '@/types/database'
 import { slugify } from '@/lib/utils'
+import { cachedQuery, invalidateQueryCache } from '@/lib/queryCache'
 
-export async function fetchCategories(): Promise<Category[]> {
+export function fetchCategories(): Promise<Category[]> {
+  return cachedQuery('categories:all', loadCategories)
+}
+
+async function loadCategories(): Promise<Category[]> {
   const { data, error } = await supabase
     .from('categories')
     .select('*')
@@ -12,7 +17,11 @@ export async function fetchCategories(): Promise<Category[]> {
   return data ?? []
 }
 
-export async function fetchCategoryBySlug(slug: string): Promise<Category | null> {
+export function fetchCategoryBySlug(slug: string): Promise<Category | null> {
+  return cachedQuery(`categories:slug:${slug}`, () => loadCategoryBySlug(slug))
+}
+
+async function loadCategoryBySlug(slug: string): Promise<Category | null> {
   const { data, error } = await supabase.from('categories').select('*').eq('slug', slug).single()
   if (error) return null
   return data
@@ -36,6 +45,7 @@ export async function createCategory(input: {
     .single()
 
   if (error) throw error
+  invalidateQueryCache()
   return data
 }
 
@@ -56,10 +66,12 @@ export async function updateCategory(
     .single()
 
   if (error) throw error
+  invalidateQueryCache()
   return data
 }
 
 export async function deleteCategory(id: string): Promise<void> {
   const { error } = await supabase.from('categories').delete().eq('id', id)
   if (error) throw error
+  invalidateQueryCache()
 }

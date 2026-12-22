@@ -1,11 +1,15 @@
 import { supabase } from '@/lib/supabase/client'
+import { cachedQuery } from '@/lib/queryCache'
 import { fetchCategories } from '@/features/categories/categoriesService'
 import { fetchLatestPublishedPost } from '@/features/posts/postsService'
+import { fetchTaxonomyCounts } from '@/features/taxonomy/taxonomyCountsService'
 import type { Category, PostWithRelations, Tag } from '@/types/database'
 
-const POST_SELECT = `
-  *,
-  author:profiles!posts_author_id_fkey(id, email, full_name, avatar_url, role, is_active, created_at, updated_at),
+// Card columns only: the highlight cards never render the post body.
+const HIGHLIGHT_SELECT = `
+  id, title, slug, excerpt, status, category_id, author_id, featured_image_url,
+  meta_title, meta_description, published_at, created_at, updated_at,
+  card_image_url, reading_minutes, has_video, has_tutorial,
   category:categories(id, name, slug, description, parent_id, sort_order, created_at)
 `
 
@@ -36,17 +40,6 @@ export interface HomePageData {
   weeklyHighlights: WeeklyHighlight[]
 }
 
-function buildCategoryPostMaps(publishedPosts: PostWithRelations[]) {
-  const postCountByCategory = new Map<string, number>()
-
-  for (const post of publishedPosts) {
-    if (!post.category_id) continue
-    postCountByCategory.set(post.category_id, (postCountByCategory.get(post.category_id) ?? 0) + 1)
-  }
-
-  return { postCountByCategory }
-}
-
 function rankCategoriesByPostCount(
   categories: Category[],
   postCountByCategory: Map<string, number>,
@@ -63,51 +56,39 @@ function rankCategoriesByPostCount(
     })
 }
 
-function buildTagPostCounts(publishedPosts: PostWithRelations[]): FeaturedTag[] {
-  const countByTagId = new Map<string, FeaturedTag>()
+async function fetchWeeklyHighlights(): Promise<WeeklyHighlight[]> {
+  const { data, error } = await supabase
+    .from('posts')
+    .select(HIGHLIGHT_SELECT)
+    .eq('status', 'published')
+    .order('published_at', { ascending: false, nullsFirst: false })
+    .order('created_at', { ascending: false })
+    .limit(WEEKLY_HIGHLIGHT_COUNT)
 
-  for (const post of publishedPosts) {
-    for (const tag of post.tags ?? []) {
-      const existing = countByTagId.get(tag.id)
-      if (existing) {
-        existing.postCount += 1
-      } else {
-        countByTagId.set(tag.id, { tag, postCount: 1 })
-      }
-    }
-  }
+  if (error) throw error
 
-  return [...countByTagId.values()].sort((a, b) => {
-    if (b.postCount !== a.postCount) return b.postCount - a.postCount
-    return a.tag.name.localeCompare(b.tag.name, 'pt-BR')
-  })
+  return (data ?? []).map((raw) => ({
+    post: {
+      ...(raw as unknown as PostWithRelations),
+      content: { type: 'doc', content: [] },
+      tags: [],
+    },
+  }))
 }
 
-function sortPostsByRecency(posts: PostWithRelations[]) {
-  return [...posts].sort((a, b) => {
-    const dateA = a.published_at ?? a.created_at
-    const dateB = b.published_at ?? b.created_at
-    return dateB.localeCompare(dateA)
-  })
+export function fetchHomePageData(): Promise<HomePageData> {
+  return cachedQuery('home:data', loadHomePageData)
 }
 
-export async function fetchHomePageData(): Promise<HomePageData> {
-  const [categories, latestPost, postsResult] = await Promise.all([
+async function loadHomePageData(): Promise<HomePageData> {
+  const [categories, latestPost, counts, weeklyHighlights] = await Promise.all([
     fetchCategories(),
     fetchLatestPublishedPost(),
-    supabase
-      .from('posts')
-      .select(`${POST_SELECT}, post_tags(tag_id, tags(id, name, slug))`)
-      .eq('status', 'published')
-      .order('created_at', { ascending: false }),
+    fetchTaxonomyCounts(),
+    fetchWeeklyHighlights(),
   ])
 
-  if (postsResult.error) throw postsResult.error
-
-  const publishedPosts = (postsResult.data ?? []).map(mapPostWithTags)
-  const { postCountByCategory } = buildCategoryPostMaps(publishedPosts)
-
-  const rankedCategories = rankCategoriesByPostCount(categories, postCountByCategory)
+  const rankedCategories = rankCategoriesByPostCount(categories, counts.postCountByCategory)
 
   const topicCategories = rankedCategories
     .slice(0, FEATURED_TOPIC_COUNT)
@@ -117,11 +98,13 @@ export async function fetchHomePageData(): Promise<HomePageData> {
     .slice(0, POPULAR_CATEGORY_COUNT)
     .map(({ category, postCount }) => ({ category, postCount }))
 
-  const featuredTags = buildTagPostCounts(publishedPosts).slice(0, FEATURED_TAG_COUNT)
-
-  const weeklyHighlights = sortPostsByRecency(publishedPosts)
-    .slice(0, WEEKLY_HIGHLIGHT_COUNT)
-    .map((post) => ({ post }))
+  const featuredTags: FeaturedTag[] = [...counts.tags]
+    .sort((a, b) => {
+      if (b.postCount !== a.postCount) return b.postCount - a.postCount
+      return a.name.localeCompare(b.name, 'pt-BR')
+    })
+    .slice(0, FEATURED_TAG_COUNT)
+    .map(({ id, name, slug, postCount }) => ({ tag: { id, name, slug } as Tag, postCount }))
 
   return {
     latestPost,
@@ -132,30 +115,12 @@ export async function fetchHomePageData(): Promise<HomePageData> {
   }
 }
 
-function mapPostWithTags(raw: Record<string, unknown>): PostWithRelations {
-  const postTags = (raw.post_tags as { tags: { id: string; name: string; slug: string } | null }[]) ?? []
-  const tags = postTags.map((pt) => pt.tags).filter(Boolean) as { id: string; name: string; slug: string }[]
-
-  const { post_tags: _postTags, ...post } = raw
-  void _postTags
-  return { ...(post as unknown as PostWithRelations), tags }
-}
-
 export async function fetchEmptyCategoryIds(): Promise<Set<string>> {
-  const [categories, postsResult] = await Promise.all([
-    fetchCategories(),
-    supabase.from('posts').select('category_id').eq('status', 'published'),
-  ])
-
-  if (postsResult.error) throw postsResult.error
-
-  const postCountByCategory = new Map<string, number>()
-  for (const post of postsResult.data ?? []) {
-    if (!post.category_id) continue
-    postCountByCategory.set(post.category_id, (postCountByCategory.get(post.category_id) ?? 0) + 1)
-  }
+  const [categories, counts] = await Promise.all([fetchCategories(), fetchTaxonomyCounts()])
 
   return new Set(
-    categories.filter((category) => (postCountByCategory.get(category.id) ?? 0) === 0).map((c) => c.id),
+    categories
+      .filter((category) => (counts.postCountByCategory.get(category.id) ?? 0) === 0)
+      .map((category) => category.id),
   )
 }

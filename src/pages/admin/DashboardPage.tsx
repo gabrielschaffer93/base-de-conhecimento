@@ -28,7 +28,7 @@ export function DashboardPage() {
   useEffect(() => {
     Promise.all([
       fetchDashboardStats(),
-      fetchAdminPosts(),
+      fetchAdminPosts({ limit: 5 }),
       fetchDashboardAnalytics(),
       fetchPostsPerMonth(),
     ])

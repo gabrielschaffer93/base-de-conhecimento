@@ -4,7 +4,7 @@ import type { StorageAdapter, UploadResult } from '@/lib/storage/storageAdapter'
 export class SupabaseStorageAdapter implements StorageAdapter {
   async upload(file: File, bucket: string, path: string): Promise<UploadResult> {
     const { error } = await supabase.storage.from(bucket).upload(path, file, {
-      cacheControl: '3600',
+      cacheControl: '31536000',
       upsert: false,
     })
 
