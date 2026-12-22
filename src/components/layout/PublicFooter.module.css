@@ -242,6 +242,11 @@
   color: #9aa8a3;
 }
 
+.appVersion {
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
 @media (max-width: 1024px) {
   .inner {
     grid-template-columns: 1fr 1fr;
