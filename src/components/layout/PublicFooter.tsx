@@ -176,7 +176,10 @@ export function PublicFooter() {
       </div>
 
       <div className={styles.bottomBar}>
-        <p>© {new Date().getFullYear()} Loft. Todos os direitos reservados.</p>
+        <p>
+          © {new Date().getFullYear()} Loft. Todos os direitos reservados.
+          <span className={styles.appVersion}> · v{__APP_VERSION__}</span>
+        </p>
       </div>
     </footer>
   )
